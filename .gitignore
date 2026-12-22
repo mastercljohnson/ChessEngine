@@ -1,0 +1,6 @@
+/target
+/.venv
+/tools
+/games
+*.exe
+*.pdb
