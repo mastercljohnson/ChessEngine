@@ -1,0 +1,4 @@
+torch
+# PyTorch probes NumPy at import and warns if it is missing.
+numpy
+python-chess>=1.999,<2
