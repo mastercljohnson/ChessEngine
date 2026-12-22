@@ -1,6 +1,8 @@
 /target
 /.venv
+__pycache__/
 /tools
 /games
+/ml/runs
 *.exe
 *.pdb
