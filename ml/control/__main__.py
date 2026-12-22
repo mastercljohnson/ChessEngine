@@ -8,6 +8,7 @@ import torch
 
 from ..core.cli import fraction, nonnegative_int, positive_float, positive_int
 from .demo import show_predictions
+from .expand import expand_dataset
 from .labeling import label_games
 from .training import train_model
 
@@ -31,6 +32,14 @@ def build_parser() -> argparse.ArgumentParser:
     label.add_argument("--min-ply", type=nonnegative_int, default=8)
     label.add_argument("--max-games", type=positive_int)
     label.add_argument("--seed", type=nonnegative_int, default=42)
+
+    expand = commands.add_parser("expand", help="grow both splits using labels from additional PGN games")
+    expand.add_argument("--base", type=Path, default=DEFAULT_DATASET)
+    expand.add_argument("--extra", type=Path, required=True)
+    expand.add_argument("--out", type=Path, help="defaults to ml/runs/control-lines-<factor>x.jsonl")
+    expand.add_argument("--factor", type=positive_int, default=4)
+    expand.add_argument("--heldout-fraction", type=fraction, default=0.2, help="original split fraction")
+    expand.add_argument("--seed", type=nonnegative_int, default=42, help="original split seed")
 
     train = commands.add_parser("train", help="fit the model and save a checkpoint")
     train.add_argument("--data", type=Path, default=DEFAULT_DATASET)
@@ -58,6 +67,13 @@ def run(args: argparse.Namespace) -> None:
             seed=args.seed,
         )
         print(f"Wrote {count} positions ({complete} full continuations) to {args.out}")
+    elif args.command == "expand":
+        output = args.out or DEFAULT_DATASET.with_stem(f"control-lines-{args.factor}x")
+        train_count, heldout_count = expand_dataset(
+            args.base, args.extra, output, factor=args.factor,
+            heldout_fraction=args.heldout_fraction, seed=args.seed,
+        )
+        print(f"Wrote {train_count} training and {heldout_count} fixed held-out positions to {output}")
     elif args.command == "train":
         torch.set_num_threads(args.threads)
         train_model(
