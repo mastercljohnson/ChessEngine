@@ -55,6 +55,54 @@ To compare two builds of this engine, pass both paths:
 .\scripts\match.ps1 -Engine .\target\release\engine.exe -Opponent .\old-engine.exe -Games 40
 ```
 
+## Python bitboard MLP
+
+`ml\core\` holds reusable pieces: board encoding, attack grids, a configurable `BitboardMLP`, PGN sampling, Stockfish lookup, game-level splits, and CLI helpers. Each experiment lives in its own package; `ml\control\` is the square-control experiment described below.
+
+The standalone prototype takes 12 unsigned 64-bit bitboards: white `P N B R Q K`, then black `p n b r q k`. `ml.core.encoding.encode_bitboards` expands them into a float32 tensor of shape `[12, 8, 8]`. Both input and output tensors use row 0 for rank 1 and column 0 for file a, matching the engine's bit numbering. The input describes only piece placement, not side to move, castling rights, or en passant.
+
+`ml.control.model.new_model()` builds a `BitboardMLP` that takes one position or a batch of stacked positions and returns `[batch, 3, 8, 8]`. The first two channels predict White and Black attacks on the current board (logits, not legal move destinations). The third predicts signed future control over a fixed horizon: positive is more White attacks, negative is more Black attacks. It does not measure centipawns or the strategic value of a square. The demo prints rank 8 at the top and uses seeded, untrained weights unless given a checkpoint.
+
+From the repository root in PowerShell, with 64-bit Python (tested on Python 3.14):
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --index-url https://download.pytorch.org/whl/cpu torch
+.\.venv\Scripts\python.exe -m pip install -r ml/requirements.txt
+.\.venv\Scripts\python.exe -m ml.control demo
+.\.venv\Scripts\python.exe -m unittest discover -s ml/tests -t . -v
+```
+
+The model does not run inside the Rust engine and requires no changes to the Rust build.
+
+### Train the attack and future-control grids
+
+Pick a standard-chess PGN with at least two games, such as a match from `scripts/match.ps1`. Replace the example PGN path with your file:
+
+```powershell
+.\.venv\Scripts\python.exe -m ml.control label --pgn games/match-YYYYMMDD-HHMMSS.pgn --depth 12 --horizon 4
+.\.venv\Scripts\python.exe -m ml.control train
+.\.venv\Scripts\python.exe -m ml.control demo --checkpoint ml/runs/bitboard-control.pt
+```
+
+`label` uses PGN moves only to reach the starting positions. For each one it asks Stockfish for a principal variation (its preferred line for both sides), saving the starting FEN and up to `--horizon` half-moves in `ml/runs/control-lines.jsonl`. It defaults to the bundled Windows Stockfish or `stockfish` on `PATH`; use `--stockfish` to override. You can pass multiple files after `--pgn`. Rerunning training does not rerun Stockfish.
+
+The training targets for the first two grids are exact attacks on the starting board, including defended friendly pieces and attacks by pinned pieces. For the third grid, the trainer replays each saved line and averages `White attacks − Black attacks` per square over the board *after* each half-move. Short lines still train the current attack maps but are excluded from the fixed-horizon future loss. The original model receives only piece placement, so it cannot distinguish positions that differ only by turn, castling rights, en passant, or game history.
+
+`train` holds out entire games and skips duplicate piece placements. By default it trains the attack outputs for five epochs, then trains all three for another 25. `--joint-epochs 0` produces an attack-only checkpoint. The report includes held-out attack F1 and future-grid MSE versus the baseline that predicts current net attacks will stay unchanged. `ml.control demo --checkpoint ... --fen "..."` displays predictions for a supplied position without running Stockfish.
+
+### Expand a training and validation split
+
+Label a PGN of **new games** with the same Stockfish version, depth, and horizon as the original dataset. Supply more candidate games than the expansion needs so it can skip games with too few distinct positions:
+
+```powershell
+.\.venv\Scripts\python.exe -m ml.control label --pgn games/control-expansion-4x.pgn --depth 12 --horizon 4 --positions-per-game 42 --out ml/runs/control-lines-extra.jsonl
+.\.venv\Scripts\python.exe -m ml.control expand --extra ml/runs/control-lines-extra.jsonl
+.\.venv\Scripts\python.exe -m ml.control train --data ml/runs/control-lines-4x.jsonl --out ml/runs/bitboard-control-4x.pt
+```
+
+By default, `expand` preserves the original rows and their game assignments, then quadruples the game and position counts in each split. It saves the validation game IDs in the expanded dataset so retraining won't reshuffle them. If the original run used a nondefault seed or held-out fraction, pass those settings to `expand` to preserve its split. The original dataset and checkpoint stay unchanged.
+
 ## Layout
 
 - `engine\src\board.rs`, `movegen.rs`: bitboard position and legal moves
@@ -62,4 +110,8 @@ To compare two builds of this engine, pass both paths:
 - `engine\src\eval.rs`: material and piece-square tables. Replace `evaluate` when you have your own evaluator.
 - `engine\src\uci.rs`: UCI loop
 - `engine\src\gui.rs`: optional visual board (`--gui`)
+- `ml\core\`: reusable PyTorch and python-chess building blocks for experiments
+- `ml\control\`: square-control experiment (`python -m ml.control label | expand | train | demo`)
+- `ml\tests\`: unit tests, mirroring `core\` and `control\`
+- `ml\runs\`: generated datasets and checkpoints (not committed)
 - `tools\`: Cute Chess, fastchess, Stockfish, and an opening book
